@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -70,13 +71,15 @@ def _request(name):
 
 
 def wrong_clocks():
-    """Speed limits the board is not keeping. nvpmodel can name a mode without having applied it."""
+    """Speed limits the board is not keeping, or will not show. nvpmodel can name a mode without having applied it."""
     said = _run(["nvpmodel", "-q", "--verbose"])
-    limits = re.findall(r"PARAM (\S+): ARG MAX_FREQ: PATH \S+: REAL_VAL: (\d+) CONF_VAL: (\d+)", said)
+    found = re.findall(r"PARAM (\S+): ARG MAX_FREQ: PATH \S+: REAL_VAL: (\d+) CONF_VAL: (\d+)", said)
+    limits = [(p, int(r), int(w)) for p, r, w in found if p.startswith(("GPU", "CPU", "EMC"))]  # EMC is the memory
+    if not limits:
+        said = textwrap.shorten(said, 150) or "nothing"
+        return [f"the speed limits could not be read. nvpmodel -q --verbose said: {said}"]
     wrong = []
-    for part, real, wanted in ((p, int(r), int(w)) for p, r, w in limits):
-        if not part.startswith(("GPU", "CPU", "EMC")):  # EMC is the memory
-            continue
+    for part, real, wanted in limits:
         unlimited = wanted == 0 or wanted > 1e15  # two ways to write "as fast as it goes"
         if not unlimited and abs(real / wanted - 1) > 0.02:
             unit = 1e3 if part.startswith("CPU") else 1e6  # the CPU's are in kHz, the others in Hz

@@ -48,14 +48,15 @@ def _look_at_modes():
     offered = modes.available()
     if not offered:
         return False, f"none found in {modes.CONFIG}"
-    text = f"{', '.join(offered)}; now in {modes.current()}"
+    now = modes.current()
+    text = f"{', '.join(offered)}; " + (f"now in {now}" if now else "the board will not say which mode it is in")
     if "25W" not in offered:
         text += ". No 25W: this board was flashed without the Super configuration"
     elif "7W" not in offered:
         text += ". No 7W: only JetPack 6.2 and 6.2.1 offer it next to 25W"
     if wrong := modes.wrong_clocks():
         return False, f"{text}. But {'; '.join(wrong)}. {modes.IN_NAME_ONLY}"
-    return True, text
+    return bool(now), text
 
 
 def _try_training():
