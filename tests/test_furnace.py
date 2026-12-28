@@ -207,6 +207,35 @@ def test_sweep_on_a_stand_in_jetson(jetson, tmp_path, monkeypatch, capsys):
     assert table[-4:] == ["7W", "15W", "25W", "MAXN_SUPER"]  # by measured watts
 
 
+def test_a_run_made_another_way_is_measured_again(jetson, tmp_path, monkeypatch, capsys):
+    """The trial sweep run without --out runs/trial: its short runs must not be averaged in with the real ones."""
+    out = tmp_path / "runs"
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 1, *QUICK, "--images", 8)
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 2, *QUICK)
+    assert [json.loads(p.read_text())["images"] for p in sorted(out.glob("*.json"))] == [24, 24]
+    assert "Measuring 15W-1 again: it was made with images 8 instead of 24" in capsys.readouterr().out
+
+
+def test_a_try_out_at_other_watts_is_measured_again(tmp_path, monkeypatch):
+    """Every try-out is saved as simulated-1, whatever watts it makes up."""
+    pytest.importorskip("torch")
+    _small(monkeypatch)
+    for watts in 15, 25:
+        run(monkeypatch, "sweep", "--fake-watts", watts, "--out", tmp_path, "--repeats", 1, *QUICK)
+    assert json.loads((tmp_path / "simulated-1.json").read_text())["watts"] == pytest.approx(25)
+
+
+def test_a_sweep_without_the_gpu_is_refused(jetson, tmp_path, monkeypatch):
+    """With a CPU-only PyTorch, the sweep would save what the CPU learns per Wh as the power mode's."""
+    (jetson / "no gpu").touch()
+    out = tmp_path / "runs"
+    with pytest.raises(SystemExit, match="python -m furnace check"):
+        run(monkeypatch, "sweep", "--modes", "25W", "--out", out, "--repeats", 1, *QUICK)
+    assert not (jetson / "asked").exists() and (jetson / "mode").read_text() == "0" and not out.exists()
+    run(monkeypatch, "sweep", "--fake-watts", 15, "--out", out, "--repeats", 1, *QUICK)  # a try-out still runs
+    assert (out / "simulated-1.json").exists()
+
+
 def test_a_missing_mode_is_skipped(jetson, tmp_path, monkeypatch, capsys):
     modes.CONFIG.write_text("< POWER_MODEL ID=0 NAME=15W >\n< POWER_MODEL ID=1 NAME=25W >\n")
     assert "No 7W" in cli._look_at_modes()[1]
