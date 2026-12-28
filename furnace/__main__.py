@@ -3,10 +3,10 @@
 import argparse
 import csv
 import json
+import os
 import platform
 import sys
 import time
-import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -198,7 +198,7 @@ def night(args):
     held_out = pictures[-HELD_OUT:], labels[-HELD_OUT:]
     deployed = args.out / "deployed.pt"
     net = train.new_model()
-    if zipfile.is_zipfile(deployed):  # and not left empty by a power cut
+    if deployed.exists():
         net.load_state_dict(torch.load(deployed, map_location=train.device(), weights_only=True))
         old = train.errors(net, *held_out)
     else:
@@ -217,7 +217,12 @@ def night(args):
         )
     verdict = gate.compare(old, train.errors(net, *held_out))
     if verdict.deploy:
-        torch.save(net.state_dict(), deployed)
+        partial = deployed.with_suffix(".tmp.pt")  # rename when done, so a failed save keeps the old model
+        with partial.open("wb") as f:
+            torch.save(net.state_dict(), f)
+            f.flush()
+            os.fsync(f.fileno())  # on disk before the rename, or a power cut can leave deployed.pt empty
+        partial.replace(deployed)
     print(
         f"Day {args.day}: learned {result['images']:,} images from {result['watt_hours']:.2f} Wh "
         f"({meter.source}).\nAverage error {abs(old).mean():.1f} mm before, "
