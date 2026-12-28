@@ -87,9 +87,13 @@ def _worth(watt_hours, row):
 
 
 def figure(rows, by_mode, path, simulated):
+    from matplotlib.colors import LinearSegmentedColormap
+
     from shadow_ruler.plots import BLUE, INK, QUIET, STYLE, WIDTH, plt
 
     shades = ["#84b9f3", BLUE, "#0f4a96", INK]  # light to dark with rising power
+    if len(rows) > len(shades):
+        shades = LinearSegmentedColormap.from_list("shades", shades)(np.linspace(0, 1, len(rows)))
     short = lambda row: row["mode"].removesuffix("_SUPER")
     with plt.rc_context(STYLE):
         page, (bars, curves) = plt.subplots(1, 2, figsize=(WIDTH, 3.0), layout="constrained")
