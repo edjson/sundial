@@ -386,6 +386,32 @@ def test_made_up_power_never_reaches_the_paper(tmp_path, monkeypatch):
     run(monkeypatch, "report", "--out", tmp_path, "--allow-simulated")
 
 
+def test_the_figure_shows_every_mode(tmp_path, monkeypatch):
+    """JetPack 6.2's four modes plus README's --fake-watts try-out, kept in one folder by --allow-simulated."""
+    import matplotlib.figure
+    from matplotlib.colors import to_rgba
+
+    from furnace import report
+
+    names = ["7W", "15W", "simulated", "25W", "MAXN_SUPER"]  # by measured watts, as report sorts them
+    rows = [
+        {"mode": name, "watts": 5.0 * n, "images_per_watt_hour": 1000.0 * n, "runs": 1, "spread": 0.0}
+        for n, name in enumerate(names, 1)
+    ]
+    curve = [{"watt_hours": 0.0, "error_mm": 40.0}, {"watt_hours": 0.5, "error_mm": 20.0}]
+    pages, save = [], matplotlib.figure.Figure.savefig
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", lambda page, path: pages.append(page) or save(page, path))
+    report.figure(rows, {name: [{"curve": curve}] for name in names}, tmp_path / "images_per_wh", simulated=True)
+    bars, curves = pages[0].axes
+    drawn = sorted(bars.patches, key=lambda bar: bar.get_x())
+    assert [bar.get_height() for bar in drawn] == [row["images_per_watt_hour"] for row in rows]
+    legend = curves.get_legend()
+    assert [text.get_text() for text in legend.get_texts()] == ["7W", "15W", "simulated", "25W", "MAXN"]
+    shades = [bar.get_facecolor() for bar in drawn]
+    assert [to_rgba(line.get_color()) for line in legend.legend_handles] == shades  # each curve in its bar's shade
+    assert all(sum(a[:3]) > sum(b[:3]) for a, b in zip(shades, shades[1:]))  # light to dark with rising power
+
+
 def test_nights_deploy_only_what_passes_the_gate(tmp_path, monkeypatch, capsys):
     pytest.importorskip("torch")
     _small(monkeypatch)
