@@ -230,6 +230,31 @@ def test_a_try_out_at_other_watts_is_measured_again(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "simulated-1.json").read_text())["watts"] == pytest.approx(25)
 
 
+def test_report_will_not_average_runs_made_another_way(jetson, tmp_path, monkeypatch, capsys):
+    """A trial of more rounds left in the folder: the real sweep redoes only its own, then says "All runs done"."""
+    out = tmp_path / "runs"
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 2, *QUICK, "--images", 8)
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 1, *QUICK)
+    run(monkeypatch, "sweep", "--fake-watts", 15, "--out", out, "--repeats", 1, *QUICK, "--images", 16)  # a try-out
+    for simulated in [], ["--allow-simulated"]:
+        with pytest.raises(SystemExit, match="15W-1.json: images 24") as refused:
+            run(monkeypatch, "report", "--out", out, *simulated)
+        assert "15W-2.json: images 8" in str(refused.value) and "simulated-1" not in str(refused.value)
+    assert "another folder" in str(refused.value) and not (out / "images_per_wh.pdf").exists()
+
+    (out / "15W-2.json").rename(tmp_path / "15W-2.json")
+    run(monkeypatch, "report", "--out", out, "--allow-simulated")
+    table = [line.split()[0] for line in capsys.readouterr().out.splitlines() if " mm" in line]
+    assert table[-2:] == ["15W", "simulated"]  # the try-out is still drawn, watermarked, beside the real run
+
+    old = json.loads((out / "15W-1.json").read_text())
+    old["settings"] = {k: old["settings"][k] for k in ("batch", "picture", "warm_up_s")}  # all sweep used to save
+    for name in "15W-1.json", "15W-2.json":
+        (out / name).write_text(json.dumps(old))
+    with pytest.raises(SystemExit, match="15W-1.json, 15W-2.json: images not saved"):
+        run(monkeypatch, "report", "--out", out)
+
+
 def test_a_sweep_without_the_gpu_is_refused(jetson, tmp_path, monkeypatch):
     """With a CPU-only PyTorch, the sweep would save what the CPU learns per Wh as the power mode's."""
     (jetson / "no gpu").touch()
