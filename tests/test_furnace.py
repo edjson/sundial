@@ -1,5 +1,6 @@
 """Checks for the Night-Shift Furnace. A stand-in Jetson replaces the real board's two commands."""
 
+import contextlib
 import json
 import os
 import sys
@@ -373,9 +374,33 @@ def test_nights_deploy_only_what_passes_the_gate(tmp_path, monkeypatch, capsys):
     assert "New model deployed" in capsys.readouterr().out and (tmp_path / "deployed.pt").exists()
     run(monkeypatch, *night, 2)
     assert "No model deployed yet" not in capsys.readouterr().out  # built on last night's model
-    (tmp_path / "deployed.pt").write_bytes(b"")  # as a power cut can leave it
-    run(monkeypatch, *night, 3)
+    (tmp_path / "deployed.pt").write_bytes(b"PK\3\4")  # damaged by something else, say a copy cut short
+    with pytest.raises(RuntimeError):  # rather than replaced by a model that only has to beat guessing
+        run(monkeypatch, *night, 3)
+    assert (tmp_path / "deployed.pt").read_bytes() == b"PK\3\4"
+
+
+def test_a_save_cut_short_keeps_the_deployed_model(tmp_path, monkeypatch, capsys):
+    """A full disk or a power cut can stop a save partway: the model from the night before must survive it."""
+    torch = pytest.importorskip("torch")
+    _small(monkeypatch)
+    night = "night", "--fake-watts", 15, "--watt-hours", 0.001, "--out", tmp_path, "--day"
+    monkeypatch.setattr(gate, "compare", lambda old, new: gate.Decision(True, 1.0, 0.5))
+    run(monkeypatch, *night, 1)
     assert "No model deployed yet" in capsys.readouterr().out
+    deployed = (tmp_path / "deployed.pt").read_bytes()
+
+    def cut_short(state, f):  # torch.save takes a file name or an open file
+        with open(f, "wb") if isinstance(f, (str, os.PathLike)) else contextlib.nullcontext(f) as out:
+            out.write(b"PK\3\4")  # the first bytes of a model
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as full_disk, pytest.raises(OSError, match="No space"):
+        full_disk.setattr(torch, "save", cut_short)
+        run(monkeypatch, *night, 2)
+    assert (tmp_path / "deployed.pt").read_bytes() == deployed
+    run(monkeypatch, *night, 3)
+    assert "No model deployed yet" not in capsys.readouterr().out  # measured against night 1's model
 
 
 def test_fake_meter_keeps_time():
