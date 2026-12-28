@@ -145,6 +145,8 @@ def jetson(tmp_path, monkeypatch):
     (board / "nvpmodel.conf").write_text(MODES)
     monkeypatch.setattr(modes, "CONFIG", board / "nvpmodel.conf")
     monkeypatch.setenv("PATH", f"{board}{os.pathsep}{os.environ['PATH']}")
+    # The stand-in's GPU, which a sweep needs. Training itself runs on whatever this computer has.
+    monkeypatch.setattr(cli, "_gpu", lambda: None if (board / "no gpu").exists() else "Orin")
     _small(monkeypatch)
     return board
 
@@ -279,7 +281,7 @@ def test_a_mode_that_failed_at_boot_is_noticed_even_without_speed_limits(jetson)
 
 
 def test_the_mode_is_restored_after_a_crash(jetson, tmp_path, monkeypatch):
-    def crash(name, path, args):
+    def crash(name, path, args, settings):
         assert (jetson / "mode").read_text() == "1"
         raise KeyboardInterrupt
 
