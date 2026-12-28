@@ -98,6 +98,8 @@ if "-q" in sys.argv:
     print("NV Power Mode:", dict(zip("0123", ("15W", "25W", "MAXN_SUPER", "7W")))[mode])
     print(mode)
     if "--verbose" in sys.argv:
+        if (here / "unreadable limits").exists():
+            sys.exit("NVPM ERROR: could not read clock limits")
         wanted = dict(zip("0123", (612000000, 918000000, 9223372036854775807, 408000000)))[mode]
         real = 1020000000 if (here / "stuck").exists() or mode == "2" else wanted
         path = "PATH /sys/devices/platform/17000000.gpu/devfreq_dev"
@@ -255,6 +257,28 @@ def test_a_mode_in_name_only_is_refused(jetson, tmp_path, monkeypatch):
     assert not cli._look_at_modes()[0]
     with pytest.raises(RuntimeError, match="GPU runs up to 1020 MHz instead of 612"):
         run(monkeypatch, "sweep", "--out", tmp_path / "runs", *QUICK)
+
+
+def test_a_mode_that_cannot_be_checked_is_refused(jetson, tmp_path, monkeypatch, capsys):
+    """When nvpmodel fails to show the speed limits, a stuck GPU must not pass unseen."""
+    (jetson / "stuck").touch()
+    (jetson / "unreadable limits").touch()
+    with pytest.raises(SystemExit, match="marked NO"):
+        run(monkeypatch, "check")
+    line = next(line for line in capsys.readouterr().out.splitlines() if "Power modes" in line)
+    assert line.startswith("NO ") and "could not read clock limits" in line
+    with pytest.raises(RuntimeError, match="could not read clock limits"):
+        run(monkeypatch, "sweep", "--out", tmp_path / "runs", *QUICK)
+    assert not list(tmp_path.glob("runs/*.json"))
+
+
+def test_a_board_that_will_not_name_its_mode_is_not_ready(jetson, monkeypatch, capsys):
+    """sweep cannot switch modes on a board that will not say which one it is in."""
+    (jetson / "nvpmodel").write_text("#!/bin/sh\n")  # answers nothing at all
+    with pytest.raises(SystemExit, match="marked NO"):
+        run(monkeypatch, "check")
+    line = next(line for line in capsys.readouterr().out.splitlines() if "Power modes" in line)
+    assert line.startswith("NO ") and "will not say which mode it is in" in line
 
 
 def test_memory_left_at_full_speed_is_noticed(jetson):
