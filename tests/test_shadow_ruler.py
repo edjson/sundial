@@ -137,6 +137,16 @@ def test_too_few_pixels_is_reported_as_a_failure_not_a_number():
     assert (line["renders"], line["failed"]) == (1, 1)
 
 
+def test_heights_csv_gives_back_the_readings_as_measured(tmp_path):
+    """Rounded to 4 digits, the heights in a row would disagree with its own error_mm by up to 0.9 mm."""
+    scene = Scene(wall_height=1.0385, roughness_mm=0, albedo_spread=0)
+    rows = measure.measure(pretend_render(scene), scene, 1024, np.random.default_rng(1))
+    plots.write_csv(tmp_path / "heights.csv", rows)
+    with open(tmp_path / "heights.csv", newline="") as f:
+        written = [{k: v if k == "method" else float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+    np.testing.assert_equal(written, rows)
+
+
 def test_the_range_holds_the_truth_nine_times_out_of_ten():
     trials = np.random.default_rng(0).normal(0, 10, (400, 80))  # as many readings as in the paper's dots
     ranges = [plots.rms_with_range([{"error_mm": e} for e in errors])[1:] for errors in trials]
@@ -152,6 +162,19 @@ def test_no_dot_where_half_of_the_readings_failed(tmp_path, monkeypatch):
     monkeypatch.setattr(plots, "rms_with_range", lambda good: dots.add(good[0]["camera_px"]) or (1, 1, 1))
     plots.error_figure(rows, cli.BASE | {"camera_px": 2048}, tmp_path / "figure")
     assert dots == {512, 1024, 2048} and (tmp_path / "figure.pdf").exists()
+
+
+@pytest.mark.filterwarnings("error")
+def test_one_good_reading_is_enough_for_a_dot(tmp_path, monkeypatch):
+    """`measure paper` works with what is finished. After the first ground, each condition has one reading."""
+    table = Path(__file__).parents[1] / "examples" / "heights.csv"
+    with open(table, newline="") as f:
+        rows = [{k: v if k == "method" else float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+    figures, close = [], plots.plt.close
+    monkeypatch.setattr(plots.plt, "close", lambda figure: figures.append(figure) or close(figure))
+    plots.error_figure([r for r in rows if r["seed"] == 0], cli.BASE | {"camera_px": 2048}, tmp_path / "figure")
+    dots = [sum(len(line.get_xdata()) for line in axis.get_lines()) for axis in figures[0].axes]
+    assert dots == [6, 10, 10]  # both methods, at every setting but 256 pixels, where nothing could be read
 
 
 def test_endless_shadow_is_refused():
