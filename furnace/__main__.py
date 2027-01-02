@@ -73,6 +73,8 @@ def _try_training():
 
 def sweep(args):
     """Repeat the same training at every power mode and save what each run cost and learned."""
+    import torch
+
     from . import images, train
 
     if args.fake_watts:
@@ -103,6 +105,8 @@ def sweep(args):
         "fake_watts": args.fake_watts,
         "batch": train.BATCH,
         "picture": images.SIZE,
+        "torch": str(torch.__version__),
+        "l4t": _read("/etc/nv_tegra_release").split(", GCID")[0].lstrip("# "),  # what JetPack installed
     }
     todo = [(name, path) for name, path in runs if not _done(path, settings)]
     if not args.fake_watts and any(name != now for name, _ in todo):

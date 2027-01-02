@@ -12,7 +12,8 @@ import numpy as np
 NIGHT_WATT_HOURS = 9_700
 FOR_THE_WHEELS = 0.9  # "over 90%" of it keeps the wheel modules warm, says the same study
 
-SETTINGS = "images", "warm_up_s", "idle_s", "fake_watts", "batch", "picture"  # as sweep saves them with each run
+# As sweep saves them with each run.
+SETTINGS = "images", "warm_up_s", "idle_s", "fake_watts", "batch", "picture", "torch", "l4t"
 
 
 def finished_run(path):

@@ -71,6 +71,8 @@ python -m furnace report
   the same new model on the same 100,000 images (4,096 different ones, about 24 times each), so the modes differ
   only in energy and time. Stop it whenever you like; the same command carries on where it stopped. Over SSH, start
   it inside `tmux` so that a lost connection does not end it.
+- All runs in one folder have to come from the same JetPack and PyTorch. `sweep` measures its runs again after either
+  changes, and `report` refuses a mix. To measure modes that only another version offers, use a second `--out` folder.
 - `report` prints the table, scales the result to a lunar night and draws `images_per_wh.pdf`.
 
 For numbers you can compare: log in over SSH and stop the desktop (`sudo init 3`), leave the fan and the room as
