@@ -311,6 +311,18 @@ def test_a_sweep_without_the_gpu_is_refused(jetson, tmp_path, monkeypatch):
     assert (out / "simulated-1.json").exists()
 
 
+def test_a_night_without_the_gpu_is_refused(jetson, tmp_path, monkeypatch):
+    """Or it would spend the night's energy on the CPU and print the images as learned from metered heat."""
+    (jetson / "no gpu").touch()
+    night = "night", "--day", 1, "--watt-hours", 0.001, "--out", tmp_path / "nights"
+    with pytest.raises(SystemExit, match="python -m furnace check"):
+        run(monkeypatch, *night)
+    assert not (tmp_path / "nights").exists()
+    run(monkeypatch, *night, "--fake-watts", 15)  # a try-out still runs
+    (jetson / "no gpu").unlink()
+    run(monkeypatch, *night)
+
+
 def test_a_missing_mode_is_skipped(jetson, tmp_path, monkeypatch, capsys):
     modes.CONFIG.write_text("< POWER_MODEL ID=0 NAME=15W >\n< POWER_MODEL ID=1 NAME=25W >\n")
     assert "No 7W" in cli._look_at_modes()[1]
