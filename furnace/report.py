@@ -77,7 +77,8 @@ def _made_alike(runs):
     saved = made.values()
     keys = dict.fromkeys([*SETTINGS, *(k for s in saved for k in s)])  # others saved must match too
     said = lambda s, k: f"{k} {s[k]}" if k in s else f"{k} not saved"
-    differ = [k for k in keys if len({said(s, k) for s in saved}) > 1 or any(k not in s for s in saved)]
+    first = next(iter(saved), {})
+    differ = [k for k in keys if any(k not in s or s[k] != first.get(k) for s in saved)]  # 60 and 60.0 are equal
     if len(made) < 2 or not differ:
         return
     groups = defaultdict(list)
