@@ -108,8 +108,9 @@ def error_figure(rows, base, path):
                 if stats:
                     x, rms, low, high = np.transpose(stats)
                     ranged = np.isfinite(low)  # one reading has no range
-                    axis.vlines(x[ranged], low[ranged], high[ranged], color=colour, linewidth=1.2)
                     axis.plot(x, rms, color=colour, marker=mark, label=method)
+                    # On top and dark, because with many readings a range is shorter than its dot.
+                    axis.vlines(x[ranged], low[ranged], high[ranged], color=INK, linewidth=1.2, zorder=3)
             # Evenly spaced settings: the axis names what was tested, not a scale.
             axis.set_xticks(range(len(values)), [f"{v / 1024:g}k" if v >= 1024 else f"{v:g}" for v in values])
             axis.set(title=title, xlabel=label, yscale="log", xlim=(-0.5, len(values) - 0.5))
