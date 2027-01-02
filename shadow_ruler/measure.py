@@ -203,15 +203,26 @@ def compare_with_formula(path):
     return scene, max(gaps), 1000 * (height - scene.wall_height)
 
 
+def how_made(path):
+    """The notes saved with one render, without reading its picture."""
+    try:
+        with np.load(path) as saved:
+            return json.loads(str(saved["about"]))
+    except Exception:
+        raise _damaged(path) from None
+
+
+def _damaged(path):
+    return ValueError(f"{path} is damaged. Render again: it is the only one that will be redone.")
+
+
 def load(path):
     """(light, scene, notes on how it was rendered) from one saved render."""
     try:
         with np.load(path) as saved:
             light, about = saved["light"].astype(float), json.loads(str(saved["about"]))
     except Exception:
-        raise ValueError(
-            f"{path} is damaged. Render again: it is the only one that will be redone."
-        ) from None
+        raise _damaged(path) from None
     scene = Scene(**about["scene"])
     if about.get("layout") != scene.layout(light.shape[1]):
         raise ValueError(f"{path} was made with other measurements than scene.py has now. Render it again.")

@@ -140,7 +140,8 @@ python -m shadow_ruler picture
 ```
 
 - `paper` is 720 renders and needs about 1.5 GB. It says how long is left. Stop it whenever you like: the
-  same command carries on, and `measure paper` works with what is finished.
+  same command carries on, and `measure paper` works with what is finished. After a change of device or Blender
+  version, `render` makes everything again, and `measure` waits until all renders come from the same set-up.
 - `measure` writes three things. `height_error.pdf` is the figure: a dot is the RMS error over all grounds and
   both Sun heights, and the dark line on it is the 90% confidence range of that error. Where half the readings or more
   failed, there is no dot. `summary.csv` has the same numbers for every single condition. `heights.csv` has every
