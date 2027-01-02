@@ -102,10 +102,12 @@ if "-q" in sys.argv:
             sys.exit("NVPM ERROR: could not read clock limits")
         wanted = dict(zip("0123", (612000000, 918000000, 9223372036854775807, 408000000)))[mode]
         real = 1020000000 if (here / "stuck").exists() or mode == "2" else wanted
+        capped = (here / "no super firmware").exists()
+        real = min(real, 624750000) if capped else real
         path = "PATH /sys/devices/platform/17000000.gpu/devfreq_dev"
         print(f"NVPM VERB: PARAM GPU: ARG MIN_FREQ: {{path}}/min_freq: REAL_VAL: 306000000 CONF_VAL: 0")
         print(f"NVPM VERB: PARAM GPU: ARG MAX_FREQ: {{path}}/max_freq: REAL_VAL: {{real}} CONF_VAL: {{wanted}}")
-        slow = mode in "03" and not (here / "fast memory").exists()
+        slow = capped or mode in "03" and not (here / "fast memory").exists()
         path = "PATH /sys/kernel/nvpmodel_clk_cap/emc"
         cache = 0 if (here / "failed boot").exists() else 2
         print(f"NVPM VERB: PARAM FBP_POWER_GATING: ARG FBP_PG_MASK: "
@@ -126,9 +128,17 @@ MODES = """
 # < POWER_MODEL ID=id_num NAME=mode_name >
 # < POWER_MODEL ID=9 NAME=COMMENTED_OUT >
 < POWER_MODEL ID=0 NAME=15W >
+GPU MAX_FREQ 612000000
+EMC MAX_FREQ 2133000000
 < POWER_MODEL ID=1 NAME=25W >
+GPU MAX_FREQ 918000000
+EMC MAX_FREQ 3199000000
 < POWER_MODEL ID=2 NAME=MAXN_SUPER >
+GPU MAX_FREQ -1
+EMC MAX_FREQ -1
 < POWER_MODEL ID=3 NAME=7W >
+GPU MAX_FREQ 408000000
+EMC MAX_FREQ 2133000000
 < PM_CONFIG DEFAULT=1 >
 """
 
@@ -328,6 +338,19 @@ def test_a_mode_that_failed_at_boot_is_noticed_even_without_speed_limits(jetson)
     modes.switch("MAXN_SUPER")
     (jetson / "failed boot").touch()
     assert len(modes.wrong_clocks()) == 1 and "cache" in modes.wrong_clocks()[0]
+
+
+def test_a_mode_without_limits_is_refused_on_a_board_that_stays_slow(jetson, tmp_path, monkeypatch):
+    """Seen on real boards flashed without the Super firmware: nvpmodel says MAXN_SUPER, the GPU stops at 625 MHz."""
+    (jetson / "mode").write_text("2")
+    assert modes.wrong_clocks() == [] and cli._look_at_modes()[0]
+    (jetson / "no super firmware").touch()
+    good, text = cli._look_at_modes()
+    assert not good and "GPU runs up to 625 MHz, but 25W allows 918" in text
+    assert "EMC runs up to 2133 MHz, but 25W allows 3199" in text
+    with pytest.raises(RuntimeError, match="in MAXN_SUPER, but GPU runs up to 625 MHz"):
+        run(monkeypatch, "sweep", "--modes", "MAXN_SUPER", "--out", tmp_path / "runs", *QUICK)
+    assert not list(tmp_path.glob("runs/*.json"))
 
 
 def test_the_mode_is_restored_after_a_crash(jetson, tmp_path, monkeypatch):
