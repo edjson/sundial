@@ -1,7 +1,9 @@
 """Shadow Ruler checks. The Blender one is skipped where Blender is not installed."""
 
 import csv
+import itertools
 import json
+import re
 import subprocess
 import sys
 from dataclasses import asdict
@@ -238,17 +240,54 @@ def test_renders_of_an_older_layout_are_refused(tmp_path):
 
 def test_only_good_renders_made_the_same_way_are_kept(tmp_path):
     scene, path, preset = Scene(), tmp_path / "one.npz", cli.PRESETS["quick"]
-    about = {"scene": asdict(scene), "layout": scene.layout(1024), "samples": 16, "device": "OPTIX"}
+    about = {"scene": asdict(scene), "layout": scene.layout(1024), "samples": 16}
+    about |= {"device": "OPTIX", "blender": "5.3.0"}
     np.savez(path, light=np.ones((2, 2)), about=json.dumps(about))
-    assert cli._done(path, scene, preset, "OPTIX")
-    assert not cli._done(path, scene, preset, "CUDA")  # OPTIX may have failed the check
+    assert cli._done(path, scene, preset, "OPTIX", "5.3.0")
+    assert not cli._done(path, scene, preset, "CUDA", "5.3.0")  # OPTIX may have failed the check
+    assert not cli._done(path, scene, preset, "OPTIX", "5.3.1")  # or this version of Blender
     whole = path.read_bytes()
     spot = whole.index(np.ones(4).tobytes())
     for broken in (b"", whole[:spot] + bytes(8) + whole[spot + 8 :]):  # as a power cut can leave it
         path.write_bytes(broken)
-        assert not cli._done(path, scene, preset, "OPTIX")
+        assert not cli._done(path, scene, preset, "OPTIX", "5.3.0")
         with pytest.raises(ValueError, match="one.npz is damaged"):
             measure.load(path)
+
+
+def _save_renders(folder, preset, count, **made):
+    """The first renders of a preset, as a perfect Blender would leave them."""
+    (folder / "renders").mkdir(exist_ok=True)
+    settings = cli.PRESETS[preset]
+    for scene in itertools.islice(cli.scenes(**settings), count):
+        about = {"scene": asdict(scene), "layout": scene.layout(settings["width"]), "samples": settings["samples"]}
+        about |= {"device": "OPTIX", "blender": "5.3.1"} | made
+        light = pretend_render(scene, settings["width"])
+        np.savez(folder / "renders" / f"{scene.name}.npz", light=light, about=json.dumps(about))
+
+
+def _measure(folder, preset):
+    command = [sys.executable, "-m", "shadow_ruler", "measure", preset, "--out", str(folder)]
+    return subprocess.run(command, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("other", [{"device": "CUDA"}, {"blender": "5.2.6 LTS"}])
+def test_renders_of_two_set_ups_are_not_averaged(tmp_path, other):
+    """After a failed check, `render` makes all again with another set-up. Stopped halfway, both are in the folder."""
+    _save_renders(tmp_path, "quick", 3)
+    assert "3 renders (Blender 5.3.1)" in _measure(tmp_path, "quick").stdout
+    (tmp_path / "heights.csv").unlink()
+    _save_renders(tmp_path, "quick", 1, **other)
+    refused = _measure(tmp_path, "quick")
+    assert refused.returncode == 1 and "different set-ups" in refused.stderr
+    assert "2 by OPTIX, Blender 5.3.1" in refused.stderr and not (tmp_path / "heights.csv").exists()
+
+
+def test_renders_of_another_preset_are_left_out(tmp_path):
+    _save_renders(tmp_path, "cpu", 1)
+    _save_renders(tmp_path, "quick", 3)
+    said = _measure(tmp_path, "quick").stdout
+    assert "Leaving out 1 render" in said and "3 renders (Blender 5.3.1)" in said
 
 
 def test_the_check_looks_at_every_strip(tmp_path):
@@ -282,6 +321,12 @@ def _blender():
         return True
     except SystemExit:
         return False
+
+
+@pytest.mark.skipif(not _blender(), reason="Blender is not installed")
+def test_blender_says_its_version():
+    """In the same words as it saves with each render, or every render would be made again each time."""
+    assert re.fullmatch(r"\d+\.\d+\.\d+.*", cli.blender_version(None))
 
 
 @pytest.mark.skipif(not _blender(), reason="Blender is not installed")
