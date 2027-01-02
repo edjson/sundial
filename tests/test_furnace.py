@@ -265,6 +265,20 @@ def test_report_will_not_average_runs_made_another_way(jetson, tmp_path, monkeyp
         run(monkeypatch, "report", "--out", out)
 
 
+def test_settings_typed_out_count_as_the_defaults(jetson, tmp_path, monkeypatch):
+    """A default of 60 seconds is saved as 60, a typed one as 60.0. sweep takes them as equal, so report must too."""
+    monkeypatch.setattr(cli, "_measured_run", lambda name, path, args, settings: path.write_text(json.dumps(
+        {"settings": settings, "mode": name, "power_source": "tegrastats VDD_IN", "throttled": 0, "gpu_load": 99}
+        | dict.fromkeys(("watts", "idle_watts", "images_per_watt_hour", "images_per_second", "watt_hours"), 1.0)
+        | {"curve": [{"watt_hours": 0.0, "error_mm": 40.0}, {"watt_hours": 1.0, "error_mm": 4.0}]}
+    )))
+    sweep = "sweep", "--modes", "15W", "--out", tmp_path
+    run(monkeypatch, *sweep, "--repeats", 1)
+    run(monkeypatch, *sweep, "--repeats", 2, "--warm-up", 60, "--idle", 20)
+    run(monkeypatch, "report", "--out", tmp_path)
+    assert (tmp_path / "images_per_wh.pdf").exists()
+
+
 def test_runs_made_with_other_software_are_not_mixed(jetson, tmp_path, monkeypatch, capsys):
     """JetPack 6.2 for its 7 W mode, 7.2 for the rest: the PyTorch build alone can change the speed."""
     import torch
