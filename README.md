@@ -87,7 +87,10 @@ speeds measured there, 100,000 images take 11 minutes at 15 W and 8 in the faste
 about two hours.
 
 **A power mode in name only.** Sometimes the board names a mode without having applied it: some program used the GPU
-before the mode was set at boot. `check` and `sweep` notice this. If a reboot does not help and you have installed
+before the mode was set at boot, or the board was flashed without the Super firmware, which keeps the GPU at 625 MHz
+or less. `check` and `sweep` notice this. In the second case, flash the board again with NVIDIA's SDK Manager:
+the installer image of JetPack 7.2.0 [leaves the Super firmware out](https://forums.developer.nvidia.com/t/377003).
+For the first: if a reboot does not help and you have installed
 `jtop`, switch its service off (`sudo systemctl disable jtop.service`) and reboot. On JetPack 7.2.1 it can also be
 NVIDIA's own container service. This makes it wait its turn, from the next boot on:
 
