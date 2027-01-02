@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from matplotlib.axes import Axes
 
 from shadow_ruler import __main__ as cli
 from shadow_ruler import measure, optics, plots
@@ -175,6 +176,33 @@ def test_one_good_reading_is_enough_for_a_dot(tmp_path, monkeypatch):
     plots.error_figure([r for r in rows if r["seed"] == 0], cli.BASE | {"camera_px": 2048}, tmp_path / "figure")
     dots = [sum(len(line.get_xdata()) for line in axis.get_lines()) for axis in figures[0].axes]
     assert dots == [6, 10, 10]  # both methods, at every setting but 256 pixels, where nothing could be read
+
+
+def test_every_range_shows_in_the_figure(tmp_path, monkeypatch):
+    """With the 80 readings behind each of the paper's dots, a range is shorter than the dot itself."""
+    rng = np.random.default_rng(0)
+    settings = [(1024, 0.0, 10.0, 0, 10), (2048, 0.0, 10.0, 0, 10), (2048, 2.0, 10.0, 500, 50), (2048, 0.0, 0.0, 0, 2)]
+    rows = [
+        {"camera_px": px, "slope_deg": slope, "roughness_mm": bumps, "method": method, "error_mm": error}
+        for px, slope, bumps, bias, spread in settings
+        for method in ("panel", "flat")
+        for error in rng.normal(bias, spread, 80)
+    ]
+    base, vlines = cli.BASE | {"camera_px": 2048}, Axes.vlines
+    plots.error_figure(rows, base, tmp_path / "with")
+    for hidden in range(12):  # leave out one at a time: 2 settings in each of 3 plots, by 2 methods
+        drawn = iter(range(12))
+
+        def all_but_one(axis, x, low, high, **how):
+            lines = vlines(axis, x, low, high, **how)
+            lines.set_alpha([0 if next(drawn) == hidden else 1 for _ in x])
+            return lines
+
+        with monkeypatch.context() as change:
+            change.setattr(Axes, "vlines", all_but_one)
+            plots.error_figure(rows, base, tmp_path / "without")
+        a, b = (plots.plt.imread(tmp_path / f"{name}.png")[..., :3] for name in ("with", "without"))
+        assert (np.abs(a - b).max(axis=-1) > 0.1).sum() > 5, f"range {hidden} cannot be seen"
 
 
 def test_endless_shadow_is_refused():
