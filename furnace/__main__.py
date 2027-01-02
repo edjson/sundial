@@ -3,10 +3,10 @@
 import argparse
 import csv
 import json
+import os
 import platform
 import sys
 import time
-import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -48,14 +48,15 @@ def _look_at_modes():
     offered = modes.available()
     if not offered:
         return False, f"none found in {modes.CONFIG}"
-    text = f"{', '.join(offered)}; now in {modes.current()}"
+    now = modes.current()
+    text = f"{', '.join(offered)}; " + (f"now in {now}" if now else "the board will not say which mode it is in")
     if "25W" not in offered:
         text += ". No 25W: this board was flashed without the Super configuration"
     elif "7W" not in offered:
         text += ". No 7W: only JetPack 6.2 and 6.2.1 offer it next to 25W"
     if wrong := modes.wrong_clocks():
         return False, f"{text}. But {'; '.join(wrong)}. {modes.IN_NAME_ONLY}"
-    return True, text
+    return bool(now), text
 
 
 def _try_training():
@@ -72,9 +73,14 @@ def _try_training():
 
 def sweep(args):
     """Repeat the same training at every power mode and save what each run cost and learned."""
+    import torch
+
+    from . import images, train
+
     if args.fake_watts:
         order = ["simulated"]
     else:
+        _need_gpu()
         offered = modes.available()
         wanted = args.modes or offered
         for name in (m for m in wanted if m not in offered):
@@ -87,7 +93,18 @@ def sweep(args):
     # Every mode once, then round again: a room that slowly warms up then affects all modes alike.
     rounds = range(1, args.repeats + 1)
     runs = [(name, args.out / f"{name}-{i}.json") for i in rounds for name in order]
-    todo = [(name, path) for name, path in runs if not finished_run(path)]
+    # Runs can only be averaged if made with all of these alike. A run made otherwise is measured again.
+    settings = {
+        "images": args.images,
+        "warm_up_s": args.warm_up,
+        "idle_s": args.idle,
+        "fake_watts": args.fake_watts,
+        "batch": train.BATCH,
+        "picture": images.SIZE,
+        "torch": str(torch.__version__),
+        "l4t": _read("/etc/nv_tegra_release").split(", GCID")[0].lstrip("# "),  # what JetPack installed
+    }
+    todo = [(name, path) for name, path in runs if not _done(path, settings)]
     if not args.fake_watts and any(name != now for name, _ in todo):
         modes.ask_password_once()
     reboots = {}
@@ -102,7 +119,7 @@ def sweep(args):
                     reboots[name] = how
                     continue
             print(f"\n{path.stem}: training on {args.images:,} images", flush=True)
-            _measured_run(name, path, args)
+            _measured_run(name, path, args, settings)
     finally:
         if not args.fake_watts:
             modes.restore(now)
@@ -118,7 +135,19 @@ def sweep(args):
         print(f"\nAll runs done. Next: python -m furnace report --out {args.out}")
 
 
-def _measured_run(name, path, args):
+def _done(path, settings):
+    """True if this run is on disk, made the same way, so a sweep can be resumed. Says so if made otherwise."""
+    saved = finished_run(path)
+    if saved is None:  # not there, or left empty by a power cut
+        return False
+    made = saved.get("settings", {})
+    changed = [f"{k} {made.get(k)} instead of {v}" for k, v in settings.items() if made.get(k) != v]
+    if changed:
+        print(f"Measuring {path.stem} again: it was made with {', '.join(changed)}")
+    return not changed
+
+
+def _measured_run(name, path, args, settings):
     from . import images, train
 
     pictures, labels = train.to_device(*images.load_or_make(args.out / "images", IMAGES, seed=0))
@@ -149,7 +178,7 @@ def _measured_run(name, path, args):
         "throttled": modes.throttle_count() - throttled,
         "started": time.strftime("%Y-%m-%d %H:%M"),
         "system": _system(),
-        "settings": {"batch": train.BATCH, "picture": images.SIZE, "warm_up_s": args.warm_up},
+        "settings": settings,
     }
     with path.with_suffix(".power.csv").open("w", newline="") as f:
         out = csv.writer(f)
@@ -165,12 +194,14 @@ def night(args):
 
     from . import gate, images, train
 
+    if not args.fake_watts:
+        _need_gpu()
     args.out.mkdir(parents=True, exist_ok=True)
     pictures, labels = train.to_device(*images.load_or_make(args.out / "images", IMAGES, args.day))
     held_out = pictures[-HELD_OUT:], labels[-HELD_OUT:]
     deployed = args.out / "deployed.pt"
     net = train.new_model()
-    if zipfile.is_zipfile(deployed):  # and not left empty by a power cut
+    if deployed.exists():
         net.load_state_dict(torch.load(deployed, map_location=train.device(), weights_only=True))
         old = train.errors(net, *held_out)
     else:
@@ -189,7 +220,12 @@ def night(args):
         )
     verdict = gate.compare(old, train.errors(net, *held_out))
     if verdict.deploy:
-        torch.save(net.state_dict(), deployed)
+        partial = deployed.with_suffix(".tmp.pt")  # rename when done, so a failed save keeps the old model
+        with partial.open("wb") as f:
+            torch.save(net.state_dict(), f)
+            f.flush()
+            os.fsync(f.fileno())  # on disk before the rename, or a power cut can leave deployed.pt empty
+        partial.replace(deployed)
     print(
         f"Day {args.day}: learned {result['images']:,} images from {result['watt_hours']:.2f} Wh "
         f"({meter.source}).\nAverage error {abs(old).mean():.1f} mm before, "
@@ -204,6 +240,21 @@ def report(args):
     report(args.out, args.allow_simulated)
 
 
+def _need_gpu():
+    if not _gpu():
+        sys.exit(
+            "PyTorch cannot use the GPU, so this would measure the CPU instead. "
+            "To see what is wrong: python -m furnace check, and 'Install PyTorch' in README.md"
+        )
+
+
+def _gpu():
+    """Name of the GPU that PyTorch trains on, or None if it can only use the CPU."""
+    import torch
+
+    return torch.cuda.get_device_name() if torch.cuda.is_available() else None
+
+
 def _system():
     import torch
 
@@ -212,7 +263,7 @@ def _system():
         "l4t": _read("/etc/nv_tegra_release"),
         "python": platform.python_version(),
         "torch": torch.__version__,
-        "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else None,
+        "gpu": _gpu(),
     }
 
 

@@ -71,6 +71,8 @@ python -m furnace report
   the same new model on the same 100,000 images (4,096 different ones, about 24 times each), so the modes differ
   only in energy and time. Stop it whenever you like; the same command carries on where it stopped. Over SSH, start
   it inside `tmux` so that a lost connection does not end it.
+- All runs in one folder have to come from the same JetPack and PyTorch. `sweep` measures its runs again after either
+  changes, and `report` refuses a mix. To measure modes that only another version offers, use a second `--out` folder.
 - `report` prints the table, scales the result to a lunar night and draws `images_per_wh.pdf`.
 
 For numbers you can compare: log in over SSH and stop the desktop (`sudo init 3`), leave the fan and the room as
@@ -87,7 +89,10 @@ speeds measured there, 100,000 images take 11 minutes at 15 W and 8 in the faste
 about two hours.
 
 **A power mode in name only.** Sometimes the board names a mode without having applied it: some program used the GPU
-before the mode was set at boot. `check` and `sweep` notice this. If a reboot does not help and you have installed
+before the mode was set at boot, or the board was flashed without the Super firmware, which keeps the GPU at 625 MHz
+or less. `check` and `sweep` notice this. In the second case, flash the board again with NVIDIA's SDK Manager:
+the installer image of JetPack 7.2.0 [leaves the Super firmware out](https://forums.developer.nvidia.com/t/377003).
+For the first: if a reboot does not help and you have installed
 `jtop`, switch its service off (`sudo systemctl disable jtop.service`) and reboot. On JetPack 7.2.1 it can also be
 NVIDIA's own container service. This makes it wait its turn, from the next boot on:
 
@@ -135,9 +140,10 @@ python -m shadow_ruler picture
 ```
 
 - `paper` is 720 renders and needs about 1.5 GB. It says how long is left. Stop it whenever you like: the
-  same command carries on, and `measure paper` works with what is finished.
+  same command carries on, and `measure paper` works with what is finished. After a change of device or Blender
+  version, `render` makes everything again, and `measure` waits until all renders come from the same set-up.
 - `measure` writes three things. `height_error.pdf` is the figure: a dot is the RMS error over all grounds and
-  both Sun heights, and its line is the 90% confidence range of that error. Where half the readings or more
+  both Sun heights, and the dark line on it is the 90% confidence range of that error. Where half the readings or more
   failed, there is no dot. `summary.csv` has the same numbers for every single condition. `heights.csv` has every
   reading, with a `misfit` that says how badly the light fits the formula. It grows with rough ground, but shows
   neither a wrong slope nor an uneven foot.

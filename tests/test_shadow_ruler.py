@@ -1,7 +1,9 @@
 """Shadow Ruler checks. The Blender one is skipped where Blender is not installed."""
 
 import csv
+import itertools
 import json
+import re
 import subprocess
 import sys
 from dataclasses import asdict
@@ -9,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from matplotlib.axes import Axes
 
 from shadow_ruler import __main__ as cli
 from shadow_ruler import measure, optics, plots
@@ -137,6 +140,16 @@ def test_too_few_pixels_is_reported_as_a_failure_not_a_number():
     assert (line["renders"], line["failed"]) == (1, 1)
 
 
+def test_heights_csv_gives_back_the_readings_as_measured(tmp_path):
+    """Rounded to 4 digits, the heights in a row would disagree with its own error_mm by up to 0.9 mm."""
+    scene = Scene(wall_height=1.0385, roughness_mm=0, albedo_spread=0)
+    rows = measure.measure(pretend_render(scene), scene, 1024, np.random.default_rng(1))
+    plots.write_csv(tmp_path / "heights.csv", rows)
+    with open(tmp_path / "heights.csv", newline="") as f:
+        written = [{k: v if k == "method" else float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+    np.testing.assert_equal(written, rows)
+
+
 def test_the_range_holds_the_truth_nine_times_out_of_ten():
     trials = np.random.default_rng(0).normal(0, 10, (400, 80))  # as many readings as in the paper's dots
     ranges = [plots.rms_with_range([{"error_mm": e} for e in errors])[1:] for errors in trials]
@@ -152,6 +165,46 @@ def test_no_dot_where_half_of_the_readings_failed(tmp_path, monkeypatch):
     monkeypatch.setattr(plots, "rms_with_range", lambda good: dots.add(good[0]["camera_px"]) or (1, 1, 1))
     plots.error_figure(rows, cli.BASE | {"camera_px": 2048}, tmp_path / "figure")
     assert dots == {512, 1024, 2048} and (tmp_path / "figure.pdf").exists()
+
+
+@pytest.mark.filterwarnings("error")
+def test_one_good_reading_is_enough_for_a_dot(tmp_path, monkeypatch):
+    """`measure paper` works with what is finished. After the first ground, each condition has one reading."""
+    table = Path(__file__).parents[1] / "examples" / "heights.csv"
+    with open(table, newline="") as f:
+        rows = [{k: v if k == "method" else float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+    figures, close = [], plots.plt.close
+    monkeypatch.setattr(plots.plt, "close", lambda figure: figures.append(figure) or close(figure))
+    plots.error_figure([r for r in rows if r["seed"] == 0], cli.BASE | {"camera_px": 2048}, tmp_path / "figure")
+    dots = [sum(len(line.get_xdata()) for line in axis.get_lines()) for axis in figures[0].axes]
+    assert dots == [6, 10, 10]  # both methods, at every setting but 256 pixels, where nothing could be read
+
+
+def test_every_range_shows_in_the_figure(tmp_path, monkeypatch):
+    """With the 80 readings behind each of the paper's dots, a range is shorter than the dot itself."""
+    rng = np.random.default_rng(0)
+    settings = [(1024, 0.0, 10.0, 0, 10), (2048, 0.0, 10.0, 0, 10), (2048, 2.0, 10.0, 500, 50), (2048, 0.0, 0.0, 0, 2)]
+    rows = [
+        {"camera_px": px, "slope_deg": slope, "roughness_mm": bumps, "method": method, "error_mm": error}
+        for px, slope, bumps, bias, spread in settings
+        for method in ("panel", "flat")
+        for error in rng.normal(bias, spread, 80)
+    ]
+    base, vlines = cli.BASE | {"camera_px": 2048}, Axes.vlines
+    plots.error_figure(rows, base, tmp_path / "with")
+    for hidden in range(12):  # leave out one at a time: 2 settings in each of 3 plots, by 2 methods
+        drawn = iter(range(12))
+
+        def all_but_one(axis, x, low, high, **how):
+            lines = vlines(axis, x, low, high, **how)
+            lines.set_alpha([0 if next(drawn) == hidden else 1 for _ in x])
+            return lines
+
+        with monkeypatch.context() as change:
+            change.setattr(Axes, "vlines", all_but_one)
+            plots.error_figure(rows, base, tmp_path / "without")
+        a, b = (plots.plt.imread(tmp_path / f"{name}.png")[..., :3] for name in ("with", "without"))
+        assert (np.abs(a - b).max(axis=-1) > 0.1).sum() > 5, f"range {hidden} cannot be seen"
 
 
 def test_endless_shadow_is_refused():
@@ -187,17 +240,54 @@ def test_renders_of_an_older_layout_are_refused(tmp_path):
 
 def test_only_good_renders_made_the_same_way_are_kept(tmp_path):
     scene, path, preset = Scene(), tmp_path / "one.npz", cli.PRESETS["quick"]
-    about = {"scene": asdict(scene), "layout": scene.layout(1024), "samples": 16, "device": "OPTIX"}
+    about = {"scene": asdict(scene), "layout": scene.layout(1024), "samples": 16}
+    about |= {"device": "OPTIX", "blender": "5.3.0"}
     np.savez(path, light=np.ones((2, 2)), about=json.dumps(about))
-    assert cli._done(path, scene, preset, "OPTIX")
-    assert not cli._done(path, scene, preset, "CUDA")  # OPTIX may have failed the check
+    assert cli._done(path, scene, preset, "OPTIX", "5.3.0")
+    assert not cli._done(path, scene, preset, "CUDA", "5.3.0")  # OPTIX may have failed the check
+    assert not cli._done(path, scene, preset, "OPTIX", "5.3.1")  # or this version of Blender
     whole = path.read_bytes()
     spot = whole.index(np.ones(4).tobytes())
     for broken in (b"", whole[:spot] + bytes(8) + whole[spot + 8 :]):  # as a power cut can leave it
         path.write_bytes(broken)
-        assert not cli._done(path, scene, preset, "OPTIX")
+        assert not cli._done(path, scene, preset, "OPTIX", "5.3.0")
         with pytest.raises(ValueError, match="one.npz is damaged"):
             measure.load(path)
+
+
+def _save_renders(folder, preset, count, **made):
+    """The first renders of a preset, as a perfect Blender would leave them."""
+    (folder / "renders").mkdir(exist_ok=True)
+    settings = cli.PRESETS[preset]
+    for scene in itertools.islice(cli.scenes(**settings), count):
+        about = {"scene": asdict(scene), "layout": scene.layout(settings["width"]), "samples": settings["samples"]}
+        about |= {"device": "OPTIX", "blender": "5.3.1"} | made
+        light = pretend_render(scene, settings["width"])
+        np.savez(folder / "renders" / f"{scene.name}.npz", light=light, about=json.dumps(about))
+
+
+def _measure(folder, preset):
+    command = [sys.executable, "-m", "shadow_ruler", "measure", preset, "--out", str(folder)]
+    return subprocess.run(command, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("other", [{"device": "CUDA"}, {"blender": "5.2.6 LTS"}])
+def test_renders_of_two_set_ups_are_not_averaged(tmp_path, other):
+    """After a failed check, `render` makes all again with another set-up. Stopped halfway, both are in the folder."""
+    _save_renders(tmp_path, "quick", 3)
+    assert "3 renders (Blender 5.3.1)" in _measure(tmp_path, "quick").stdout
+    (tmp_path / "heights.csv").unlink()
+    _save_renders(tmp_path, "quick", 1, **other)
+    refused = _measure(tmp_path, "quick")
+    assert refused.returncode == 1 and "different set-ups" in refused.stderr
+    assert "2 by OPTIX, Blender 5.3.1" in refused.stderr and not (tmp_path / "heights.csv").exists()
+
+
+def test_renders_of_another_preset_are_left_out(tmp_path):
+    _save_renders(tmp_path, "cpu", 1)
+    _save_renders(tmp_path, "quick", 3)
+    said = _measure(tmp_path, "quick").stdout
+    assert "Leaving out 1 render" in said and "3 renders (Blender 5.3.1)" in said
 
 
 def test_the_check_looks_at_every_strip(tmp_path):
@@ -231,6 +321,12 @@ def _blender():
         return True
     except SystemExit:
         return False
+
+
+@pytest.mark.skipif(not _blender(), reason="Blender is not installed")
+def test_blender_says_its_version():
+    """In the same words as it saves with each render, or every render would be made again each time."""
+    assert re.fullmatch(r"\d+\.\d+\.\d+.*", cli.blender_version(None))
 
 
 @pytest.mark.skipif(not _blender(), reason="Blender is not installed")

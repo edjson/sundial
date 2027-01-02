@@ -77,8 +77,7 @@ def write_csv(path, rows):
     with open(path, "w", newline="") as f:
         out = csv.DictWriter(f, rows[0].keys())
         out.writeheader()
-        for row in rows:
-            out.writerow({k: f"{v:.4g}" if isinstance(v, float) else v for k, v in row.items()})
+        out.writerows(rows)
 
 
 def error_figure(rows, base, path):
@@ -100,7 +99,7 @@ def error_figure(rows, base, path):
                     same = [r for r in alone if r["method"] == method and r[key] == value]
                     good = [r for r in same if np.isfinite(r["error_mm"])]
                     # With half of them lost, one whole Sun height can be missing: no dot, or it would mislead.
-                    if len(good) > max(1, len(same) / 2):
+                    if len(good) > len(same) / 2:
                         stats.append((i + nudge, *rms_with_range(good)))
                     if method == "panel" and len(good) < len(same):  # say so: the dot leaves them out
                         lost = f"{1 - len(good) / len(same):.0%}\nfail"
@@ -108,8 +107,10 @@ def error_figure(rows, base, path):
                         axis.text(i, 0.98, lost, color=QUIET, linespacing=1, **where)
                 if stats:
                     x, rms, low, high = np.transpose(stats)
-                    axis.vlines(x, low, high, color=colour, linewidth=1.2)
+                    ranged = np.isfinite(low)  # one reading has no range
                     axis.plot(x, rms, color=colour, marker=mark, label=method)
+                    # On top and dark, because with many readings a range is shorter than its dot.
+                    axis.vlines(x[ranged], low[ranged], high[ranged], color=INK, linewidth=1.2, zorder=3)
             # Evenly spaced settings: the axis names what was tested, not a scale.
             axis.set_xticks(range(len(values)), [f"{v / 1024:g}k" if v >= 1024 else f"{v:g}" for v in values])
             axis.set(title=title, xlabel=label, yscale="log", xlim=(-0.5, len(values) - 0.5))

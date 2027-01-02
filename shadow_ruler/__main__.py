@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -15,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from . import plots
-from .measure import compare_with_formula, measure_file
+from .measure import compare_with_formula, how_made, measure_file
 from .scene import Camera, Scene
 
 # Slope and roughness are varied one at a time around flat ground with 10 mm bumps, NASA's target
@@ -73,7 +74,8 @@ def render(args):
     out = args.out / "renders"
     out.mkdir(parents=True, exist_ok=True)
     wanted = {out / f"{s.name}.npz": s for s in scenes(**preset)}
-    todo = {path: s for path, s in wanted.items() if not _done(path, s, preset, args.device)}
+    blender = blender_version(args.blender)
+    todo = {path: s for path, s in wanted.items() if not _done(path, s, preset, args.device, blender)}
     print(f"{len(wanted)} scenes, {len(wanted) - len(todo)} already rendered")
     if todo:
         render_scenes(todo, preset["width"], preset["samples"], args)
@@ -99,7 +101,7 @@ def picture(args):
     print(f"Wrote scene.png and scene_labelled.jpg to {args.out}")
 
 
-def _done(path, scene, preset, device):
+def _done(path, scene, preset, device, blender):
     """True if this exact scene is already on disk, made the same way, so a sweep can be resumed."""
     try:
         with np.load(path) as saved:
@@ -107,8 +109,8 @@ def _done(path, scene, preset, device):
             saved["light"]  # fails if the picture is damaged
     except Exception:  # or not there, or left empty by a power cut
         return False
-    layout = scene.layout(preset["width"])
-    wanted = {"scene": asdict(scene), "layout": layout, "samples": preset["samples"], "device": device}
+    wanted = {"scene": asdict(scene), "layout": scene.layout(preset["width"]), "samples": preset["samples"]}
+    wanted |= {"device": device, "blender": blender}
     return all(about.get(k) == v for k, v in wanted.items())
 
 
@@ -144,6 +146,15 @@ def blender_command(given, script):
     sys.exit("Blender not found. Install it from blender.org, or pass --blender <path to blender>.")
 
 
+def blender_version(given):
+    command = blender_command(given, Path(__file__).with_name("blender_version.py"))
+    done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace")
+    said = re.search(r"^Blender version: (.+?)\s*$", done.stdout, re.MULTILINE)
+    if not said:
+        sys.exit(f"Blender did not start. It said:\n{done.stdout}{done.stderr}")
+    return said[1]
+
+
 def _installed_blender():
     """Newest Blender in the places its installers use on Windows and macOS."""
     windows = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation"
@@ -155,7 +166,7 @@ def _installed_blender():
 
 def measure(args):
     files = sorted((args.out / "renders").glob("*.npz"))
-    files = [f for f in files if not f.name.endswith(".tmp.npz")]
+    files = _same_set_up([f for f in files if not f.name.endswith(".tmp.npz")], args.preset)
     if not files:
         sys.exit(f"No renders in {args.out}. First: python -m shadow_ruler render {args.preset}")
     with ProcessPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
@@ -188,6 +199,32 @@ def measure(args):
             + (f"   {panel['failed']} not resolved" if panel["failed"] else "")
         )
     print(f"\nWrote heights.csv, summary.csv and height_error.pdf/.png to {args.out}")
+
+
+def _same_set_up(files, name):
+    """The renders that belong to this preset. Stops if they were not all made by one device and one Blender."""
+    preset = PRESETS[name]
+    names = {f"{s.name}.npz" for s in scenes(**preset)}
+    try:
+        made = {f: how_made(f) for f in files if f.name in names}
+    except ValueError as problem:
+        sys.exit(str(problem))
+    ours = {f: about for f, about in made.items() if _has_quality(about, preset)}
+    if others := len(files) - len(ours):
+        print(f"Leaving out {others} render{'s' * (others > 1)} that `render {name}` would not make")
+    set_ups = Counter(f"{about.get('device')}, Blender {about.get('blender')}" for about in ours.values())
+    if len(set_ups) > 1:
+        sys.exit(
+            "These renders come from different set-ups, and one may have failed the check:"
+            + "".join(f"\n  {count} by {set_up}" for set_up, count in set_ups.items())
+            + f"\nFinish `python -m shadow_ruler render {name}` with the one that passed: it makes the others again."
+        )
+    return list(ours)
+
+
+def _has_quality(about, preset):
+    camera = about.get("layout", {}).get("camera")  # without one it is from an older scene.py: load says so
+    return about.get("samples") == preset["samples"] and (not camera or camera[6] == preset["width"])
 
 
 def main():

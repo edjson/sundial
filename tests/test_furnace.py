@@ -1,5 +1,6 @@
 """Checks for the Night-Shift Furnace. A stand-in Jetson replaces the real board's two commands."""
 
+import contextlib
 import json
 import os
 import sys
@@ -97,12 +98,16 @@ if "-q" in sys.argv:
     print("NV Power Mode:", dict(zip("0123", ("15W", "25W", "MAXN_SUPER", "7W")))[mode])
     print(mode)
     if "--verbose" in sys.argv:
+        if (here / "unreadable limits").exists():
+            sys.exit("NVPM ERROR: could not read clock limits")
         wanted = dict(zip("0123", (612000000, 918000000, 9223372036854775807, 408000000)))[mode]
         real = 1020000000 if (here / "stuck").exists() or mode == "2" else wanted
+        capped = (here / "no super firmware").exists()
+        real = min(real, 624750000) if capped else real
         path = "PATH /sys/devices/platform/17000000.gpu/devfreq_dev"
         print(f"NVPM VERB: PARAM GPU: ARG MIN_FREQ: {{path}}/min_freq: REAL_VAL: 306000000 CONF_VAL: 0")
         print(f"NVPM VERB: PARAM GPU: ARG MAX_FREQ: {{path}}/max_freq: REAL_VAL: {{real}} CONF_VAL: {{wanted}}")
-        slow = mode in "03" and not (here / "fast memory").exists()
+        slow = capped or mode in "03" and not (here / "fast memory").exists()
         path = "PATH /sys/kernel/nvpmodel_clk_cap/emc"
         cache = 0 if (here / "failed boot").exists() else 2
         print(f"NVPM VERB: PARAM FBP_POWER_GATING: ARG FBP_PG_MASK: "
@@ -123,9 +128,17 @@ MODES = """
 # < POWER_MODEL ID=id_num NAME=mode_name >
 # < POWER_MODEL ID=9 NAME=COMMENTED_OUT >
 < POWER_MODEL ID=0 NAME=15W >
+GPU MAX_FREQ 612000000
+EMC MAX_FREQ 2133000000
 < POWER_MODEL ID=1 NAME=25W >
+GPU MAX_FREQ 918000000
+EMC MAX_FREQ 3199000000
 < POWER_MODEL ID=2 NAME=MAXN_SUPER >
+GPU MAX_FREQ -1
+EMC MAX_FREQ -1
 < POWER_MODEL ID=3 NAME=7W >
+GPU MAX_FREQ 408000000
+EMC MAX_FREQ 2133000000
 < PM_CONFIG DEFAULT=1 >
 """
 
@@ -145,6 +158,8 @@ def jetson(tmp_path, monkeypatch):
     (board / "nvpmodel.conf").write_text(MODES)
     monkeypatch.setattr(modes, "CONFIG", board / "nvpmodel.conf")
     monkeypatch.setenv("PATH", f"{board}{os.pathsep}{os.environ['PATH']}")
+    # The stand-in's GPU, which a sweep needs. Training itself runs on whatever this computer has.
+    monkeypatch.setattr(cli, "_gpu", lambda: None if (board / "no gpu").exists() else "Orin")
     _small(monkeypatch)
     return board
 
@@ -207,6 +222,107 @@ def test_sweep_on_a_stand_in_jetson(jetson, tmp_path, monkeypatch, capsys):
     assert table[-4:] == ["7W", "15W", "25W", "MAXN_SUPER"]  # by measured watts
 
 
+def test_a_run_made_another_way_is_measured_again(jetson, tmp_path, monkeypatch, capsys):
+    """The trial sweep run without --out runs/trial: its short runs must not be averaged in with the real ones."""
+    out = tmp_path / "runs"
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 1, *QUICK, "--images", 8)
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 2, *QUICK)
+    assert [json.loads(p.read_text())["images"] for p in sorted(out.glob("*.json"))] == [24, 24]
+    assert "Measuring 15W-1 again: it was made with images 8 instead of 24" in capsys.readouterr().out
+
+
+def test_a_try_out_at_other_watts_is_measured_again(tmp_path, monkeypatch):
+    """Every try-out is saved as simulated-1, whatever watts it makes up."""
+    pytest.importorskip("torch")
+    _small(monkeypatch)
+    for watts in 15, 25:
+        run(monkeypatch, "sweep", "--fake-watts", watts, "--out", tmp_path, "--repeats", 1, *QUICK)
+    assert json.loads((tmp_path / "simulated-1.json").read_text())["watts"] == pytest.approx(25)
+
+
+def test_report_will_not_average_runs_made_another_way(jetson, tmp_path, monkeypatch, capsys):
+    """A trial of more rounds left in the folder: the real sweep redoes only its own, then says "All runs done"."""
+    out = tmp_path / "runs"
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 2, *QUICK, "--images", 8)
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 1, *QUICK)
+    run(monkeypatch, "sweep", "--fake-watts", 15, "--out", out, "--repeats", 1, *QUICK, "--images", 16)  # a try-out
+    for simulated in [], ["--allow-simulated"]:
+        with pytest.raises(SystemExit, match="15W-1.json: images 24") as refused:
+            run(monkeypatch, "report", "--out", out, *simulated)
+        assert "15W-2.json: images 8" in str(refused.value) and "simulated-1" not in str(refused.value)
+    assert "another folder" in str(refused.value) and not (out / "images_per_wh.pdf").exists()
+
+    (out / "15W-2.json").rename(tmp_path / "15W-2.json")
+    run(monkeypatch, "report", "--out", out, "--allow-simulated")
+    table = [line.split()[0] for line in capsys.readouterr().out.splitlines() if " mm" in line]
+    assert table[-2:] == ["15W", "simulated"]  # the try-out is still drawn, watermarked, beside the real run
+
+    old = json.loads((out / "15W-1.json").read_text())
+    old["settings"] = {k: old["settings"][k] for k in ("batch", "picture", "warm_up_s")}  # all sweep used to save
+    for name in "15W-1.json", "15W-2.json":
+        (out / name).write_text(json.dumps(old))
+    with pytest.raises(SystemExit, match="15W-1.json, 15W-2.json: images not saved"):
+        run(monkeypatch, "report", "--out", out)
+
+
+def test_settings_typed_out_count_as_the_defaults(jetson, tmp_path, monkeypatch):
+    """A default of 60 seconds is saved as 60, a typed one as 60.0. sweep takes them as equal, so report must too."""
+    monkeypatch.setattr(cli, "_measured_run", lambda name, path, args, settings: path.write_text(json.dumps(
+        {"settings": settings, "mode": name, "power_source": "tegrastats VDD_IN", "throttled": 0, "gpu_load": 99}
+        | dict.fromkeys(("watts", "idle_watts", "images_per_watt_hour", "images_per_second", "watt_hours"), 1.0)
+        | {"curve": [{"watt_hours": 0.0, "error_mm": 40.0}, {"watt_hours": 1.0, "error_mm": 4.0}]}
+    )))
+    sweep = "sweep", "--modes", "15W", "--out", tmp_path
+    run(monkeypatch, *sweep, "--repeats", 1)
+    run(monkeypatch, *sweep, "--repeats", 2, "--warm-up", 60, "--idle", 20)
+    run(monkeypatch, "report", "--out", tmp_path)
+    assert (tmp_path / "images_per_wh.pdf").exists()
+
+
+def test_runs_made_with_other_software_are_not_mixed(jetson, tmp_path, monkeypatch, capsys):
+    """JetPack 6.2 for its 7 W mode, 7.2 for the rest: the PyTorch build alone can change the speed."""
+    import torch
+
+    def install(release, version):
+        monkeypatch.setattr(cli, "_read", lambda path: f"# {release}, GCID: 1" if "tegra" in path else "Jetson")
+        monkeypatch.setattr(torch, "__version__", version)
+
+    out = tmp_path / "runs"
+    install("R36 (release), REVISION: 4.4", "2.10.0")
+    run(monkeypatch, "sweep", "--modes", "15W", "25W", "--out", out, "--repeats", 1, *QUICK)
+    install("R39 (release), REVISION: 2.1", "2.15.0")
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 1, *QUICK)
+    said = capsys.readouterr().out
+    assert "Measuring 15W-1 again: it was made with torch 2.10.0 instead of 2.15.0, l4t R36 (release)" in said
+    with pytest.raises(SystemExit, match="25W-1.json: torch 2.10.0, l4t R36"):
+        run(monkeypatch, "report", "--out", out)
+    run(monkeypatch, "sweep", "--modes", "15W", "25W", "--out", out, "--repeats", 1, *QUICK)
+    run(monkeypatch, "report", "--out", out)
+
+
+def test_a_sweep_without_the_gpu_is_refused(jetson, tmp_path, monkeypatch):
+    """With a CPU-only PyTorch, the sweep would save what the CPU learns per Wh as the power mode's."""
+    (jetson / "no gpu").touch()
+    out = tmp_path / "runs"
+    with pytest.raises(SystemExit, match="python -m furnace check"):
+        run(monkeypatch, "sweep", "--modes", "25W", "--out", out, "--repeats", 1, *QUICK)
+    assert not (jetson / "asked").exists() and (jetson / "mode").read_text() == "0" and not out.exists()
+    run(monkeypatch, "sweep", "--fake-watts", 15, "--out", out, "--repeats", 1, *QUICK)  # a try-out still runs
+    assert (out / "simulated-1.json").exists()
+
+
+def test_a_night_without_the_gpu_is_refused(jetson, tmp_path, monkeypatch):
+    """Or it would spend the night's energy on the CPU and print the images as learned from metered heat."""
+    (jetson / "no gpu").touch()
+    night = "night", "--day", 1, "--watt-hours", 0.001, "--out", tmp_path / "nights"
+    with pytest.raises(SystemExit, match="python -m furnace check"):
+        run(monkeypatch, *night)
+    assert not (tmp_path / "nights").exists()
+    run(monkeypatch, *night, "--fake-watts", 15)  # a try-out still runs
+    (jetson / "no gpu").unlink()
+    run(monkeypatch, *night)
+
+
 def test_a_missing_mode_is_skipped(jetson, tmp_path, monkeypatch, capsys):
     modes.CONFIG.write_text("< POWER_MODEL ID=0 NAME=15W >\n< POWER_MODEL ID=1 NAME=25W >\n")
     assert "No 7W" in cli._look_at_modes()[1]
@@ -223,6 +339,28 @@ def test_a_mode_in_name_only_is_refused(jetson, tmp_path, monkeypatch):
     assert not cli._look_at_modes()[0]
     with pytest.raises(RuntimeError, match="GPU runs up to 1020 MHz instead of 612"):
         run(monkeypatch, "sweep", "--out", tmp_path / "runs", *QUICK)
+
+
+def test_a_mode_that_cannot_be_checked_is_refused(jetson, tmp_path, monkeypatch, capsys):
+    """When nvpmodel fails to show the speed limits, a stuck GPU must not pass unseen."""
+    (jetson / "stuck").touch()
+    (jetson / "unreadable limits").touch()
+    with pytest.raises(SystemExit, match="marked NO"):
+        run(monkeypatch, "check")
+    line = next(line for line in capsys.readouterr().out.splitlines() if "Power modes" in line)
+    assert line.startswith("NO ") and "could not read clock limits" in line
+    with pytest.raises(RuntimeError, match="could not read clock limits"):
+        run(monkeypatch, "sweep", "--out", tmp_path / "runs", *QUICK)
+    assert not list(tmp_path.glob("runs/*.json"))
+
+
+def test_a_board_that_will_not_name_its_mode_is_not_ready(jetson, monkeypatch, capsys):
+    """sweep cannot switch modes on a board that will not say which one it is in."""
+    (jetson / "nvpmodel").write_text("#!/bin/sh\n")  # answers nothing at all
+    with pytest.raises(SystemExit, match="marked NO"):
+        run(monkeypatch, "check")
+    line = next(line for line in capsys.readouterr().out.splitlines() if "Power modes" in line)
+    assert line.startswith("NO ") and "will not say which mode it is in" in line
 
 
 def test_memory_left_at_full_speed_is_noticed(jetson):
@@ -249,8 +387,21 @@ def test_a_mode_that_failed_at_boot_is_noticed_even_without_speed_limits(jetson)
     assert len(modes.wrong_clocks()) == 1 and "cache" in modes.wrong_clocks()[0]
 
 
+def test_a_mode_without_limits_is_refused_on_a_board_that_stays_slow(jetson, tmp_path, monkeypatch):
+    """Seen on real boards flashed without the Super firmware: nvpmodel says MAXN_SUPER, the GPU stops at 625 MHz."""
+    (jetson / "mode").write_text("2")
+    assert modes.wrong_clocks() == [] and cli._look_at_modes()[0]
+    (jetson / "no super firmware").touch()
+    good, text = cli._look_at_modes()
+    assert not good and "GPU runs up to 625 MHz, but 25W allows 918" in text
+    assert "EMC runs up to 2133 MHz, but 25W allows 3199" in text
+    with pytest.raises(RuntimeError, match="in MAXN_SUPER, but GPU runs up to 625 MHz"):
+        run(monkeypatch, "sweep", "--modes", "MAXN_SUPER", "--out", tmp_path / "runs", *QUICK)
+    assert not list(tmp_path.glob("runs/*.json"))
+
+
 def test_the_mode_is_restored_after_a_crash(jetson, tmp_path, monkeypatch):
-    def crash(name, path, args):
+    def crash(name, path, args, settings):
         assert (jetson / "mode").read_text() == "1"
         raise KeyboardInterrupt
 
@@ -330,6 +481,32 @@ def test_made_up_power_never_reaches_the_paper(tmp_path, monkeypatch):
     run(monkeypatch, "report", "--out", tmp_path, "--allow-simulated")
 
 
+def test_the_figure_shows_every_mode(tmp_path, monkeypatch):
+    """JetPack 6.2's four modes plus README's --fake-watts try-out, kept in one folder by --allow-simulated."""
+    import matplotlib.figure
+    from matplotlib.colors import to_rgba
+
+    from furnace import report
+
+    names = ["7W", "15W", "simulated", "25W", "MAXN_SUPER"]  # by measured watts, as report sorts them
+    rows = [
+        {"mode": name, "watts": 5.0 * n, "images_per_watt_hour": 1000.0 * n, "runs": 1, "spread": 0.0}
+        for n, name in enumerate(names, 1)
+    ]
+    curve = [{"watt_hours": 0.0, "error_mm": 40.0}, {"watt_hours": 0.5, "error_mm": 20.0}]
+    pages, save = [], matplotlib.figure.Figure.savefig
+    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", lambda page, path: pages.append(page) or save(page, path))
+    report.figure(rows, {name: [{"curve": curve}] for name in names}, tmp_path / "images_per_wh", simulated=True)
+    bars, curves = pages[0].axes
+    drawn = sorted(bars.patches, key=lambda bar: bar.get_x())
+    assert [bar.get_height() for bar in drawn] == [row["images_per_watt_hour"] for row in rows]
+    legend = curves.get_legend()
+    assert [text.get_text() for text in legend.get_texts()] == ["7W", "15W", "simulated", "25W", "MAXN"]
+    shades = [bar.get_facecolor() for bar in drawn]
+    assert [to_rgba(line.get_color()) for line in legend.legend_handles] == shades  # each curve in its bar's shade
+    assert all(sum(a[:3]) > sum(b[:3]) for a, b in zip(shades, shades[1:]))  # light to dark with rising power
+
+
 def test_nights_deploy_only_what_passes_the_gate(tmp_path, monkeypatch, capsys):
     pytest.importorskip("torch")
     _small(monkeypatch)
@@ -342,9 +519,33 @@ def test_nights_deploy_only_what_passes_the_gate(tmp_path, monkeypatch, capsys):
     assert "New model deployed" in capsys.readouterr().out and (tmp_path / "deployed.pt").exists()
     run(monkeypatch, *night, 2)
     assert "No model deployed yet" not in capsys.readouterr().out  # built on last night's model
-    (tmp_path / "deployed.pt").write_bytes(b"")  # as a power cut can leave it
-    run(monkeypatch, *night, 3)
+    (tmp_path / "deployed.pt").write_bytes(b"PK\3\4")  # damaged by something else, say a copy cut short
+    with pytest.raises(RuntimeError):  # rather than replaced by a model that only has to beat guessing
+        run(monkeypatch, *night, 3)
+    assert (tmp_path / "deployed.pt").read_bytes() == b"PK\3\4"
+
+
+def test_a_save_cut_short_keeps_the_deployed_model(tmp_path, monkeypatch, capsys):
+    """A full disk or a power cut can stop a save partway: the model from the night before must survive it."""
+    torch = pytest.importorskip("torch")
+    _small(monkeypatch)
+    night = "night", "--fake-watts", 15, "--watt-hours", 0.001, "--out", tmp_path, "--day"
+    monkeypatch.setattr(gate, "compare", lambda old, new: gate.Decision(True, 1.0, 0.5))
+    run(monkeypatch, *night, 1)
     assert "No model deployed yet" in capsys.readouterr().out
+    deployed = (tmp_path / "deployed.pt").read_bytes()
+
+    def cut_short(state, f):  # torch.save takes a file name or an open file
+        with open(f, "wb") if isinstance(f, (str, os.PathLike)) else contextlib.nullcontext(f) as out:
+            out.write(b"PK\3\4")  # the first bytes of a model
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as full_disk, pytest.raises(OSError, match="No space"):
+        full_disk.setattr(torch, "save", cut_short)
+        run(monkeypatch, *night, 2)
+    assert (tmp_path / "deployed.pt").read_bytes() == deployed
+    run(monkeypatch, *night, 3)
+    assert "No model deployed yet" not in capsys.readouterr().out  # measured against night 1's model
 
 
 def test_fake_meter_keeps_time():

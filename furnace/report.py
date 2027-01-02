@@ -12,6 +12,9 @@ import numpy as np
 NIGHT_WATT_HOURS = 9_700
 FOR_THE_WHEELS = 0.9  # "over 90%" of it keeps the wheel modules warm, says the same study
 
+# As sweep saves them with each run.
+SETTINGS = "images", "warm_up_s", "idle_s", "fake_watts", "batch", "picture", "torch", "l4t"
+
 
 def finished_run(path):
     """One run's results, or None if it is not there or a power cut left it empty."""
@@ -22,10 +25,12 @@ def finished_run(path):
 
 
 def report(folder, allow_simulated=False):
-    runs = [finished_run(p) for p in sorted(folder.glob("*.json"))]
+    paths = sorted(folder.glob("*.json"))
+    runs = [finished_run(p) for p in paths]
     if None in runs:
         sys.exit("A power cut left a run empty. Repeat the sweep: it only measures what is missing.")
     simulated = [r for r in runs if r["power_source"] == "SIMULATED"]
+    _made_alike({p.name: r for p, r in zip(paths, runs) if r not in simulated})  # try-outs differ by design
     if simulated and not allow_simulated:
         print(f"Leaving out {len(simulated)} runs with made-up power (--allow-simulated keeps them)")
         runs = [r for r in runs if r not in simulated]
@@ -65,6 +70,27 @@ Both assume that a rover-sized module learns as many images per Wh as the Orin N
     print(f"\nWrote images_per_wh.pdf/.png to {folder}")
 
 
+def _made_alike(runs):
+    """Stop unless these runs saved the same settings, as only then can they be averaged and compared. A run
+    missing one of them may have been made any way: sweep did not always save them all."""
+    made = {name: run.get("settings") or {} for name, run in runs.items()}
+    saved = made.values()
+    keys = dict.fromkeys([*SETTINGS, *(k for s in saved for k in s)])  # others saved must match too
+    said = lambda s, k: f"{k} {s[k]}" if k in s else f"{k} not saved"
+    first = next(iter(saved), {})
+    differ = [k for k in keys if any(k not in s or s[k] != first.get(k) for s in saved)]  # 60 and 60.0 are equal
+    if len(made) < 2 or not differ:
+        return
+    groups = defaultdict(list)
+    for name, s in made.items():
+        groups[", ".join(said(s, k) for k in differ)].append(name)
+    lines = "".join(f"\n  {', '.join(names)}: {text}" for text, names in groups.items())
+    sys.exit(
+        f"Runs can be averaged or compared only if they saved the same settings, and these did not:{lines}\n"
+        "Repeat the sweep with one set of settings for all of them, or move those you do not want to another folder."
+    )
+
+
 def _summary(mode, group):
     mean = lambda key: float(np.mean([r[key] for r in group]))
     loads = [r["gpu_load"] for r in group if r["gpu_load"] is not None]
@@ -87,9 +113,13 @@ def _worth(watt_hours, row):
 
 
 def figure(rows, by_mode, path, simulated):
+    from matplotlib.colors import LinearSegmentedColormap
+
     from shadow_ruler.plots import BLUE, INK, QUIET, STYLE, WIDTH, plt
 
     shades = ["#84b9f3", BLUE, "#0f4a96", INK]  # light to dark with rising power
+    if len(rows) > len(shades):
+        shades = LinearSegmentedColormap.from_list("shades", shades)(np.linspace(0, 1, len(rows)))
     short = lambda row: row["mode"].removesuffix("_SUPER")
     with plt.rc_context(STYLE):
         page, (bars, curves) = plt.subplots(1, 2, figsize=(WIDTH, 3.0), layout="constrained")
