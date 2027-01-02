@@ -265,6 +265,27 @@ def test_report_will_not_average_runs_made_another_way(jetson, tmp_path, monkeyp
         run(monkeypatch, "report", "--out", out)
 
 
+def test_runs_made_with_other_software_are_not_mixed(jetson, tmp_path, monkeypatch, capsys):
+    """JetPack 6.2 for its 7 W mode, 7.2 for the rest: the PyTorch build alone can change the speed."""
+    import torch
+
+    def install(release, version):
+        monkeypatch.setattr(cli, "_read", lambda path: f"# {release}, GCID: 1" if "tegra" in path else "Jetson")
+        monkeypatch.setattr(torch, "__version__", version)
+
+    out = tmp_path / "runs"
+    install("R36 (release), REVISION: 4.4", "2.10.0")
+    run(monkeypatch, "sweep", "--modes", "15W", "25W", "--out", out, "--repeats", 1, *QUICK)
+    install("R39 (release), REVISION: 2.1", "2.15.0")
+    run(monkeypatch, "sweep", "--modes", "15W", "--out", out, "--repeats", 1, *QUICK)
+    said = capsys.readouterr().out
+    assert "Measuring 15W-1 again: it was made with torch 2.10.0 instead of 2.15.0, l4t R36 (release)" in said
+    with pytest.raises(SystemExit, match="25W-1.json: torch 2.10.0, l4t R36"):
+        run(monkeypatch, "report", "--out", out)
+    run(monkeypatch, "sweep", "--modes", "15W", "25W", "--out", out, "--repeats", 1, *QUICK)
+    run(monkeypatch, "report", "--out", out)
+
+
 def test_a_sweep_without_the_gpu_is_refused(jetson, tmp_path, monkeypatch):
     """With a CPU-only PyTorch, the sweep would save what the CPU learns per Wh as the power mode's."""
     (jetson / "no gpu").touch()
