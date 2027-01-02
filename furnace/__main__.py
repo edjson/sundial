@@ -80,11 +80,7 @@ def sweep(args):
     if args.fake_watts:
         order = ["simulated"]
     else:
-        if not _gpu():
-            sys.exit(
-                "PyTorch cannot use the GPU, so this would measure the CPU instead. "
-                "To see what is wrong: python -m furnace check, and 'Install PyTorch' in README.md"
-            )
+        _need_gpu()
         offered = modes.available()
         wanted = args.modes or offered
         for name in (m for m in wanted if m not in offered):
@@ -198,6 +194,8 @@ def night(args):
 
     from . import gate, images, train
 
+    if not args.fake_watts:
+        _need_gpu()
     args.out.mkdir(parents=True, exist_ok=True)
     pictures, labels = train.to_device(*images.load_or_make(args.out / "images", IMAGES, args.day))
     held_out = pictures[-HELD_OUT:], labels[-HELD_OUT:]
@@ -240,6 +238,14 @@ def report(args):
     from .report import report
 
     report(args.out, args.allow_simulated)
+
+
+def _need_gpu():
+    if not _gpu():
+        sys.exit(
+            "PyTorch cannot use the GPU, so this would measure the CPU instead. "
+            "To see what is wrong: python -m furnace check, and 'Install PyTorch' in README.md"
+        )
 
 
 def _gpu():
